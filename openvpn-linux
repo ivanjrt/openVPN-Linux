@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Launcher for OpenVPN Control (installed at /opt/openvpn-linux).
+# Resolves symlinks so it also works via /usr/local/bin/openvpn-linux.
+exec python3 "$(dirname "$(readlink -f "$0")")/openVpnGUI.py" "$@"

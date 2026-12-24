@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=OpenVPN Control
+Comment=Connect to OpenVPN servers with a simple GUI
+Exec=/opt/openvpn-linux/openvpn-linux
+Icon=openvpn-linux
+Terminal=false
+Categories=Network;
+Keywords=VPN;OpenVPN;privacy;network;tunnel;
+# what Tk really emits as WM_CLASS for tk.Tk(className="OpenvpnControl") - GNOME matches case-sensitively
+StartupWMClass=Openvpncontrol
+SingleMainWindow=true
