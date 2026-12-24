@@ -5,20 +5,20 @@
 This Python App was created because Linux does not have a proper method to add .openvpn in its Network Settings, this can be time consuming trying to adjust the right tweak. <br/>
 the second option is to install OpenVPN then a command like: sudo openvpn --config /path/to/config.ovpn.... although it requires, opening Terminal typing everytime, going into the right path,  and becoming tedious work.
 
-What it does
+- What it does
 - Server dropdown listing every .ovpn / .conf in configs/ (re-scanned each time you open it), with Browse kept for files that live elsewhere.
 - Credentials: username in plain text, password masked. Tick Remember my credentials and the password goes into the desktop keyring (GNOME Keyring / Secret Service) - never into a plain-text file. Untick it and it is deleted again.
 - Real status parsed from OpenVPN's own output (Connected / Authentication failed / Disconnected) instead of assuming success on launch.
 - Starts and stops OpenVPN through polkit (pkexec) - no sudoers edits, no terminal.
 - Remembers the last server you used.
 
-Requirements
+- Requirements
 
 sudo apt install openvpn python3-tk policykit-1 libsecret-tools procps
 
 libsecret-tools (the secret-tool CLI) is only for the keyring; without it the password falls back to a mode-600 file in ~/.config/openvpn-linux/.
 
-Install
+- Install
 ```
 git clone https://github.com/ivanjrt/openVPN-Linux.git
 cd openVPN-Linux
