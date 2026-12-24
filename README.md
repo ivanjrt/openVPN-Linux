@@ -1,4 +1,4 @@
-openVPN Linux
+# openVPN Linux
 
 <img width="580" height="758" alt="image" src="https://github.com/user-attachments/assets/0bd26f46-998d-4b94-a455-2f7e865b8506" />
 
@@ -19,16 +19,17 @@ sudo apt install openvpn python3-tk policykit-1 libsecret-tools procps
 libsecret-tools (the secret-tool CLI) is only for the keyring; without it the password falls back to a mode-600 file in ~/.config/openvpn-linux/.
 
 Install
-
+```
 git clone https://github.com/ivanjrt/openVPN-Linux.git
 cd openVPN-Linux
 sudo ./install.sh /path/to/folder/with/your/.ovpn/files
-
+```
 This installs the app to /opt/openvpn-linux (root-owned, the usual place for third-party software), moves the configs into /opt/openvpn-linux/configs/, adds OpenVPN Control (with its shield icon) to the app grid and an openvpn-linux command on your PATH.
 
 Adding servers later
-
+```
 sudo cp newserver.ovpn /opt/openvpn-linux/configs/
+```
 
 It shows up in the dropdown next time you open it - no restart needed. Or just hit Browse.
 
