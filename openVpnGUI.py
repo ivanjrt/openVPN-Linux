@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import queue
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
@@ -35,6 +38,14 @@ ICON_FILE = APP_DIR / "openvpn-linux.png"  # Tk can't read SVG; used for the win
 OPENVPN_BIN = shutil.which("openvpn") or "/usr/sbin/openvpn"
 PKEXEC_BIN = shutil.which("pkexec") or "/usr/bin/pkexec"
 PGREP_BIN = shutil.which("pgrep") or "/usr/bin/pgrep"
+
+# OpenVPN's management socket.  pkexec turns *into* the root-owned openvpn
+# process after authentication, so the GUI can't signal it directly; instead
+# openvpn is told to exit gracefully over this socket (no privileges needed).
+_MGMT_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+if not _MGMT_DIR.is_dir():
+    _MGMT_DIR = Path(tempfile.gettempdir())
+MGMT_SOCKET = _MGMT_DIR / "openvpn-linux.mgmt"
 
 # secret-tool attribute pairs identifying our item in the keyring
 KEYRING_ATTRS = ("app", "openvpn-linux", "service", "openvpn")
@@ -63,6 +74,39 @@ def openvpn_pids() -> list[int]:
     except OSError:
         return []
     return [int(pid) for pid in result.stdout.split()]
+
+
+def management_signal(sig: str = "SIGTERM") -> tuple[bool, str]:
+    """Send `signal <sig>` to OpenVPN's management socket.  Returns (delivered, reply)."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(1.5)
+            sock.connect(str(MGMT_SOCKET))
+            sock.sendall(f"signal {sig}\n".encode())
+            reply = ""
+            for _ in range(3):
+                try:
+                    chunk = sock.recv(512).decode(errors="replace")
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                reply += chunk
+                if "SUCCESS" in reply or "ERROR" in reply:
+                    break
+            return True, reply.strip().replace("\r\n", " | ")
+    except OSError as exc:
+        return False, str(exc)
+
+
+def wait_for_exit(process, timeout: float) -> bool:
+    """True if `process` has exited within `timeout` seconds."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            return True
+        time.sleep(0.2)
+    return process.poll() is not None
 
 
 class CredentialStore:
@@ -147,6 +191,7 @@ class OpenVPNControlGUI:
         self.stop_requested = False
         self.ever_connected = False
         self.auth_failed = False
+        self.restart_pending = False  # set by Restart VPN: reconnect as soon as the stop completes
         self.events: queue.Queue = queue.Queue()  # worker threads -> Tk thread
 
         self.settings = load_settings()
@@ -232,10 +277,14 @@ class OpenVPNControlGUI:
         control_frame.grid(row=3, column=0, pady=20)
 
         self.vpn_button = ttk.Button(control_frame, text="Connect VPN", command=self.toggle_vpn, width=20)
-        self.vpn_button.grid(row=0, column=0, pady=5)
+        self.vpn_button.grid(row=0, column=0, pady=5, padx=(0, 8))
+
+        self.restart_button = ttk.Button(control_frame, text="Restart VPN", width=14,
+                                         command=self.restart_vpn, state="disabled")
+        self.restart_button.grid(row=0, column=1, pady=5)
 
         self.status_label = ttk.Label(control_frame, text="Status: Disconnected", font=('Helvetica', 10))
-        self.status_label.grid(row=1, column=0, pady=5)
+        self.status_label.grid(row=1, column=0, columnspan=2, pady=5)
 
         # Output Frame
         output_frame = ttk.LabelFrame(main_frame, text="Connection Log", padding="10")
@@ -384,7 +433,8 @@ class OpenVPNControlGUI:
         self.stop_requested = False
         self.ever_connected = False
         self.auth_failed = False
-        self.vpn_button.config(text="Disconnect VPN")
+        self.vpn_button.config(text="Disconnect VPN", state="normal")
+        self.restart_button.config(state="normal")
         self.set_status("Connecting...", "orange")
 
         for widget in (self.username_entry, self.password_entry, self.remember_check):
@@ -392,6 +442,10 @@ class OpenVPNControlGUI:
         self.config_combo.config(state="disabled")
         self.browse_button.config(state="disabled")
 
+        try:
+            MGMT_SOCKET.unlink()  # stale socket from a crashed run
+        except OSError:
+            pass
         self.update_output(f"Starting OpenVPN with config: {self.config_file}\n")
         threading.Thread(target=self.run_vpn, args=(self.config_file, self.auth_file), daemon=True).start()
 
@@ -402,9 +456,24 @@ class OpenVPNControlGUI:
         self.set_status("Disconnecting...", "orange")
         threading.Thread(target=self.stop_process, args=(self.vpn_process,), daemon=True).start()
 
+    def restart_vpn(self) -> None:
+        """Disconnect and reconnect with the same server and credentials."""
+        if not self.vpn_running or self.restart_pending:
+            return
+        self.restart_pending = True
+        self.stop_requested = True
+        self.vpn_button.config(state="disabled")
+        self.restart_button.config(state="disabled")
+        self.set_status("Restarting...", "orange")
+        self.update_output("Restarting: disconnecting first...\n")
+        threading.Thread(target=self.stop_process, args=(self.vpn_process,), daemon=True).start()
+
     def run_vpn(self, config_path: str, auth_file: str) -> None:
         """Worker thread: launch openvpn via pkexec and stream its output to the UI queue."""
-        command = [PKEXEC_BIN, OPENVPN_BIN, "--config", config_path, "--auth-user-pass", auth_file]
+        command = [PKEXEC_BIN, OPENVPN_BIN,
+                   "--management", str(MGMT_SOCKET), "unix",
+                   "--management-client-user", pwd.getpwuid(os.getuid()).pw_name,
+                   "--config", config_path, "--auth-user-pass", auth_file]
         try:
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        text=True, bufsize=1)
@@ -421,27 +490,54 @@ class OpenVPNControlGUI:
         self.events.put(("exit", process.wait()))
 
     def stop_process(self, process) -> None:
-        """Worker thread, no Tk calls.  Terminate the pkexec/openvpn pipeline; if
-        openvpn survives as root, ask polkit once more to kill it by PID."""
-        if process and process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                pass
-        pids = openvpn_pids()
-        if pids:
-            self.events.put(("log", "Authorization needed to stop the OpenVPN process.\n"))
-            try:
-                subprocess.run([PKEXEC_BIN, "kill", *(str(pid) for pid in pids)],
-                               capture_output=True, text=True)
-            except OSError:
-                pass
-            if openvpn_pids():
-                self.events.put(("log", "WARNING: OpenVPN is still running - stopping it was not authorized.\n"))
-                self.events.put(("stop_failed", None))
+        """Worker thread, no Tk calls.  Always ends in an 'exit' or 'stop_failed'
+        event so the UI can never get stuck on "Disconnecting..."."""
+        try:
+            self._stop_pipeline(process)
+        except Exception as exc:  # noqa: BLE001 - the UI must always be told the outcome
+            self.events.put(("log", f"Error while stopping OpenVPN: {exc}\n"))
+            self.events.put(("stop_failed", None))
+
+    def _stop_pipeline(self, process) -> None:
+        # 1) Graceful: ask OpenVPN itself to exit over its management socket (no privileges needed).
+        #    pkexec has already turned into the root-owned openvpn process, so this is the only
+        #    way to stop it without another polkit prompt.
+        delivered, reply = management_signal("SIGTERM")
+        if delivered:
+            self.events.put(("log", f"Management: signal SIGTERM -> {reply or 'sent'}\n"))
+            if process is None or wait_for_exit(process, 10):
+                self.events.put(("exit", process.returncode if process else 0))
                 return
-        self.events.put(("exit", process.returncode if process else 0))
+        # 2) While the polkit prompt is still up the process still belongs to us: cancel it.
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=3)
+            except (PermissionError, OSError, subprocess.TimeoutExpired):
+                pass  # already root (openvpn) -> needs polkit below
+        # 3) Last resort: openvpn is running as root -> ask polkit for permission to kill it.
+        pids = openvpn_pids()
+        if not pids:
+            self.events.put(("exit", process.returncode if process and process.poll() is not None else 0))
+            return
+        self.events.put(("status", ("Waiting for authorization to stop OpenVPN...", "orange")))
+        self.events.put(("log", "Authorization needed to stop OpenVPN (polkit).\n"))
+        for sig in ("-TERM", "-KILL"):
+            try:
+                subprocess.run([PKEXEC_BIN, "kill", sig, *(str(pid) for pid in pids)],
+                               capture_output=True, text=True, timeout=300)
+            except (OSError, subprocess.TimeoutExpired):
+                break
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and openvpn_pids():
+                time.sleep(0.25)
+            if not openvpn_pids():
+                break
+        if openvpn_pids():
+            self.events.put(("log", "WARNING: OpenVPN is still running - stopping it was not authorized.\n"))
+            self.events.put(("stop_failed", None))
+            return
+        self.events.put(("exit", process.returncode if process and process.poll() is not None else 0))
 
     # --------------------------------------------------------- UI plumbing
     def _poll_events(self) -> None:
@@ -458,6 +554,8 @@ class OpenVPNControlGUI:
                     self.finish(payload)
                 elif kind == "stop_failed":
                     self.set_status("OpenVPN still running - press Disconnect again", "red")
+                elif kind == "status":
+                    self.set_status(*payload)
         except queue.Empty:
             pass
         self.poll_id = self.root.after(100, self._poll_events)
@@ -485,7 +583,8 @@ class OpenVPNControlGUI:
             widget.config(state="normal")
         self.config_combo.config(state="readonly")
         self.browse_button.config(state="normal")
-        self.vpn_button.config(text="Connect VPN")
+        self.vpn_button.config(text="Connect VPN", state="normal")
+        self.restart_button.config(state="disabled")
 
         if self.auth_failed and not self.ever_connected:
             self.set_status("Authentication failed", "red")
@@ -496,6 +595,11 @@ class OpenVPNControlGUI:
         else:
             self.set_status(f"Disconnected (openvpn exit code {exit_code})")
         self.update_output(f"OpenVPN exited with code {exit_code}.\n")
+
+        if self.restart_pending:
+            self.restart_pending = False
+            self.update_output("Restarting: reconnecting...\n")
+            self.root.after(300, self.start_vpn)  # let the UI settle, then reconnect
 
     def set_status(self, text: str, color: str = "") -> None:
         self.status_label.config(text=f"Status: {text}", foreground=color)
@@ -512,7 +616,10 @@ class OpenVPNControlGUI:
                                        parent=self.root):
                 return
             self.stop_requested = True
-            self.stop_process(self.vpn_process)  # synchronous so the tunnel doesn't outlive us
+            try:
+                self.stop_process(self.vpn_process)  # synchronous so the tunnel doesn't outlive us
+            except Exception as exc:  # never let a failed stop keep the window hostage
+                self.update_output(f"Error while stopping OpenVPN: {exc}\n")
             self.cleanup_auth_file()
         self.root.after_cancel(self.poll_id)
         self.root.destroy()

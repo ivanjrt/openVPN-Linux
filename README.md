@@ -8,7 +8,8 @@ the second option is to install `OpenVPN` then a command like: `sudo openvpn --c
 - **Server dropdown** listing every `.ovpn` / `.conf` in `configs/` (re-scanned each time you open it), with **Browse** kept for files that live elsewhere.
 - **Credentials**: username in plain text, password masked. Tick **Remember my credentials** and the password goes into the desktop keyring (GNOME Keyring / Secret Service) - never into a plain-text file. Untick it and it is deleted again.
 - **Real status** parsed from OpenVPN's own output (`Connected` / `Authentication failed` / `Disconnected`) instead of assuming success on launch.
-- Starts and stops OpenVPN through polkit (`pkexec`) - no sudoers edits, no terminal.
+- Starts OpenVPN through polkit (`pkexec`) - no sudoers edits, no terminal - and stops it gracefully through OpenVPN's management socket, so Disconnect needs no second password prompt.
+- **Restart VPN** button: disconnects and reconnects with the same server and credentials in one click.
 - Remembers the last server you used.
 
 # Requirements
