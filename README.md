@@ -3,7 +3,8 @@ This Python App was created because Linux does not have a proper method to add `
 the second option is to install `OpenVPN` then a command like: `sudo openvpn --config /path/to/config.ovpn....` although it requires, opening Terminal typing everytime, going into the right path,  and becoming tedious work.
 
 This option is more intuitive:  <br/>
-![image](https://github.com/user-attachments/assets/21913c2b-38fe-4f70-824b-51955572979d)
+<img width="580" height="758" alt="image" src="https://github.com/user-attachments/assets/d5884445-3a4f-4f0c-87ef-3e47d7777f72" />
+
 
 # What it does
 - **Server dropdown** listing every `.ovpn` / `.conf` in `configs/` (re-scanned each time you open it), with **Browse** kept for files that live elsewhere.
